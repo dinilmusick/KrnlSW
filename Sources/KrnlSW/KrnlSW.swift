@@ -1,21 +1,10 @@
 import Foundation
+import GutSW
 
-public struct KrnlError: Error, Equatable, Sendable {
-    public let code: String
-    public let message: String
+public typealias KrnlError = GutError
+public typealias KrnlResult<T: Sendable> = GutResult<T>
 
-    public init(code: String, message: String) {
-        self.code = code
-        self.message = message
-    }
-}
-
-public enum KrnlResult<T: Sendable>: Sendable {
-    case ok(T)
-    case err(KrnlError)
-}
-
-public enum ServiceState: String, Equatable, Sendable, CaseIterable {
+public enum class ServiceState: String, Equatable, Sendable, CaseIterable {
     case uninitialized
     case initializing
     case ready
@@ -41,40 +30,39 @@ public struct StateTransition: Equatable, Sendable {
 public final class ServiceLifecycle {
     public private(set) var state: ServiceState = .uninitialized
     public private(set) var history: [StateTransition] = []
+    private let telemetry: TelemetryController?
 
-    public init() {}
+    public init(telemetry: TelemetryController? = nil) {
+        self.telemetry = telemetry
+    }
 
-    public func initialize() -> KrnlResult<ServiceState> {
+    public func initialize() -> GutResult<ServiceState> {
         transition(allowedFrom: [.uninitialized, .stopped, .failed], target: .initializing, reason: "initialize")
     }
 
-    public func markReady() -> KrnlResult<ServiceState> {
+    public func markReady() -> GutResult<ServiceState> {
         transition(allowedFrom: [.initializing], target: .ready, reason: "ready")
     }
 
-    public func start() -> KrnlResult<ServiceState> {
-        let res = transition(allowedFrom: [.ready, .stopped], target: .starting, reason: "start")
-        if case .ok = res {
-            return transition(allowedFrom: [.starting], target: .running, reason: "running")
+    public func start() -> GutResult<ServiceState> {
+        transition(allowedFrom: [.ready, .stopped], target: .starting, reason: "start").flatMap { _ in
+            transition(allowedFrom: [.starting], target: .running, reason: "running")
         }
-        return res
     }
 
-    public func stop() -> KrnlResult<ServiceState> {
-        let res = transition(allowedFrom: [.running, .starting, .ready], target: .stopping, reason: "stop")
-        if case .ok = res {
-            return transition(allowedFrom: [.stopping], target: .stopped, reason: "stopped")
+    public func stop() -> GutResult<ServiceState> {
+        transition(allowedFrom: [.running, .starting, .ready], target: .stopping, reason: "stop").flatMap { _ in
+            transition(allowedFrom: [.stopping], target: .stopped, reason: "stopped")
         }
-        return res
     }
 
-    public func restart() -> KrnlResult<ServiceState> {
+    public func restart() -> GutResult<ServiceState> {
         if state == .running {
             let stopped = stop()
             if case .err = stopped { return stopped }
         }
         guard state == .stopped || state == .failed || state == .ready else {
-            return .err(KrnlError(code: "INVALID_TRANSITION", message: "Cannot restart from state \(state.rawValue)"))
+            return .err(GutError(code: "INVALID_TRANSITION", message: "Cannot restart from state \(state.rawValue)"))
         }
         if state != .ready {
             let initRes = initialize()
@@ -85,20 +73,30 @@ public final class ServiceLifecycle {
         return start()
     }
 
-    public func fail(reason: String) -> KrnlResult<ServiceState> {
+    public func fail(reason: String) -> GutResult<ServiceState> {
         let prev = state
         state = .failed
         history.append(StateTransition(from: prev, to: .failed, reason: reason))
+        telemetry?.record(
+            event: "lifecycle.failed",
+            requiredLevel: .standard,
+            attributes: ["from": prev.rawValue, "to": ServiceState.failed.rawValue, "reason": reason]
+        )
         return .ok(state)
     }
 
-    private func transition(allowedFrom: Set<ServiceState>, target: ServiceState, reason: String) -> KrnlResult<ServiceState> {
+    private func transition(allowedFrom: Set<ServiceState>, target: ServiceState, reason: String) -> GutResult<ServiceState> {
         guard allowedFrom.contains(state) else {
-            return .err(KrnlError(code: "INVALID_TRANSITION", message: "Cannot transition from \(state.rawValue) to \(target.rawValue)"))
+            return .err(GutError(code: "INVALID_TRANSITION", message: "Cannot transition from \(state.rawValue) to \(target.rawValue)"))
         }
         let prev = state
         state = target
         history.append(StateTransition(from: prev, to: target, reason: reason))
+        telemetry?.record(
+            event: "lifecycle.transition",
+            requiredLevel: .detailed,
+            attributes: ["from": prev.rawValue, "to": target.rawValue, "reason": reason]
+        )
         return .ok(state)
     }
 }
@@ -171,9 +169,9 @@ public final class ServiceRegistry {
 
     public init() {}
 
-    public func register(_ operation: ServiceOperation) -> KrnlResult<ServiceOperation> {
-        guard !operation.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .err(KrnlError(code: "INVALID_OPERATION", message: "Operation name must not be blank"))
+    public func register(_ operation: ServiceOperation) -> GutResult<ServiceOperation> {
+        guard !GutStrings.isBlankOrEmpty(operation.name) else {
+            return .err(GutError(code: "INVALID_OPERATION", message: "Operation name must not be blank"))
         }
         operations[operation.name] = operation
         return .ok(operation)
