@@ -13,13 +13,19 @@ let package = Package(
             targets: ["KrnlSW"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/dinilmusick/GutSW.git", branch: "main")
+    ],
     targets: [
         .target(
-            name: "KrnlSW"
+            name: "KrnlSW",
+            dependencies: [
+                .product(name: "GutSW", package: "GutSW")
+            ]
         ),
         .testTarget(
             name: "KrnlSWTests",
-            dependencies: ["KrnlSW"]
+            dependencies: ["KrnlSW", .product(name: "GutSW", package: "GutSW")]
         )
     ]
 )
