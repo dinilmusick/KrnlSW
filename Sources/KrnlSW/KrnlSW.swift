@@ -4,7 +4,7 @@ import GutSW
 public typealias KrnlError = GutError
 public typealias KrnlResult<T: Sendable> = GutResult<T>
 
-public enum class ServiceState: String, Equatable, Sendable, CaseIterable {
+public enum ServiceState: String, Equatable, Sendable, CaseIterable {
     case uninitialized
     case initializing
     case ready
